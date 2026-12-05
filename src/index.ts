@@ -1588,7 +1588,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     .catch(() => {});
 
   // 5. Initialize XR Blocks runtime & validate spatial UI layout
-  await xb.init(new xb.Options());
+  const options = new xb.Options();
+  options.setAppTitle('LoRAFlow Spatial MLOps');
+  options.xrButton.alwaysAutostartSimulator = true;
+  options.xrButton.showEnterSimulatorButton = true;
+  await xb.init(options);
   setTimeout(() => {
     try {
       xb.ui.validate();

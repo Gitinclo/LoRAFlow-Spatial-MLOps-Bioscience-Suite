@@ -23,8 +23,10 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-const databaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
-export const db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+const databaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-loraflow-8b7861f0-3a40-4a43-ad4a-0823c80998ee';
+export const db = getFirestore(app, databaseId);
 export const auth = getAuth(app);
 
 export const WORKSPACE_SCOPES = [

@@ -3,6 +3,7 @@
   "appId": "1:950372338566:web:d19fbc93353409f529fa07",
   "apiKey": "AIzaSyDc0N8D8HWOaviMehUmVl1UwpECcHYv92o",
   "authDomain": "gen-lang-client-0877554112.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-loraflow-8b7861f0-3a40-4a43-ad4a-0823c80998ee",
   "storageBucket": "gen-lang-client-0877554112.firebasestorage.app",
   "messagingSenderId": "950372338566",
   "measurementId": "",
