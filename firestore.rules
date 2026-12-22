@@ -36,12 +36,14 @@ service cloud.firestore {
       return data.keys().hasAll([
         'ownerId', 'name', 'baseModel', 'rank', 'alpha', 'learningRate',
         'epoch', 'loss', 'valLoss', 'status', 'hfDataset', 'githubRepo',
-        'cloudProvider', 'encryptedAtRest', 'createdAt', 'updatedAt'
+        'cloudProvider', 'encryptedAtRest', 'datasetManifestId', 'datasetSha256',
+        'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'ownerId', 'name', 'baseModel', 'rank', 'alpha', 'learningRate',
         'epoch', 'loss', 'valLoss', 'status', 'hfDataset', 'githubRepo',
-        'cloudProvider', 'encryptedAtRest', 'createdAt', 'updatedAt'
+        'cloudProvider', 'encryptedAtRest', 'datasetManifestId', 'datasetSha256',
+        'createdAt', 'updatedAt'
       ]) &&
       data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
       data.ownerId == request.auth.uid &&
@@ -59,8 +61,50 @@ service cloud.firestore {
       data.githubRepo is string && data.githubRepo.size() <= 200 &&
       data.cloudProvider is string && data.cloudProvider.size() <= 80 &&
       data.encryptedAtRest is bool &&
+      data.datasetManifestId is string && data.datasetManifestId.size() >= 1 && data.datasetManifestId.size() <= 128 &&
+      data.datasetSha256 is string && data.datasetSha256.size() >= 1 && data.datasetSha256.size() <= 64 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidDatasetManifest(data) {
+      return data.keys().hasAll([
+        'ownerId', 'name', 'domainsCsv', 'outputFormat', 'trainCount',
+        'evalCount', 'rejectedCount', 'estTokens', 'sha256',
+        'zeroCrossSplitOverlap', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'name', 'domainsCsv', 'outputFormat', 'trainCount',
+        'evalCount', 'rejectedCount', 'estTokens', 'sha256',
+        'zeroCrossSplitOverlap', 'createdAt'
+      ]) &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+      data.ownerId == request.auth.uid &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.domainsCsv is string && data.domainsCsv.size() >= 1 && data.domainsCsv.size() <= 240 &&
+      data.outputFormat is string && data.outputFormat.size() <= 32 &&
+      (data.outputFormat == 'prompt_completion' || data.outputFormat == 'messages_chatml' || data.outputFormat == 'sharegpt' || data.outputFormat == 'alpaca' || data.outputFormat == 'mlx_jsonl') &&
+      data.trainCount is number && data.trainCount >= 0 && data.trainCount <= 1000000 &&
+      data.evalCount is number && data.evalCount >= 0 && data.evalCount <= 1000000 &&
+      data.rejectedCount is number && data.rejectedCount >= 0 && data.rejectedCount <= 1000000 &&
+      data.estTokens is number && data.estTokens >= 0 &&
+      data.sha256 is string && data.sha256.size() == 64 &&
+      data.zeroCrossSplitOverlap is bool &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidMetricChunk(data, runId) {
+      return data.keys().hasAll(['ownerId', 'runId', 'chunkIndex', 'steps', 'losses', 'peakVramGiB', 'createdAt']) &&
+      data.keys().hasOnly(['ownerId', 'runId', 'chunkIndex', 'steps', 'losses', 'peakVramGiB', 'createdAt']) &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.runId) &&
+      data.runId == runId &&
+      data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 100000 &&
+      data.steps is list && data.steps.size() >= 1 && data.steps.size() <= 50 && data.steps[0] is number &&
+      data.losses is list && data.losses.size() == data.steps.size() && data.losses[0] is number &&
+      data.peakVramGiB is number && data.peakVramGiB >= 0 && data.peakVramGiB <= 4096 &&
+      data.createdAt is timestamp;
     }
 
     function isValidCheckpoint(data) {
@@ -105,6 +149,8 @@ service cloud.firestore {
       allow update: if isVerifiedUser() && isValidId(runId) && isValidTrainingRun(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
+        incoming().datasetManifestId == existing().datasetManifestId &&
+        incoming().datasetSha256 == existing().datasetSha256 &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
@@ -114,6 +160,29 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerifiedUser() && isValidId(runId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /metric_chunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(runId) && isValidId(chunkId) &&
+          (existing().ownerId == request.auth.uid || isAdmin()) &&
+          get(/databases/$(database)/documents/training_runs/$(runId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(runId) &&
+          (resource.data.ownerId == request.auth.uid || isAdmin()) &&
+          get(/databases/$(database)/documents/training_runs/$(runId)).data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser() && isValidId(runId) && isValidId(chunkId) &&
+          isValidMetricChunk(incoming(), runId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/training_runs/$(runId)) &&
+          get(/databases/$(database)/documents/training_runs/$(runId)).data.ownerId == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    match /dataset_manifests/{manifestId} {
+      allow get: if isSignedIn() && isValidId(manifestId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(manifestId) && isValidDatasetManifest(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     match /checkpoints/{checkpointId} {

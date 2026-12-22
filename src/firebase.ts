@@ -16,6 +16,7 @@ import {
   deleteDoc,
   query,
   where,
+  limit,
   onSnapshot,
   serverTimestamp,
   Timestamp,
@@ -169,8 +170,36 @@ export interface TrainingRunDoc {
   githubRepo: string;
   cloudProvider: string;
   encryptedAtRest: boolean;
+  datasetManifestId?: string;
+  datasetSha256?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export interface DatasetManifestDoc {
+  id: string;
+  ownerId: string;
+  name: string;
+  domainsCsv: string;
+  outputFormat: 'prompt_completion' | 'messages_chatml' | 'sharegpt' | 'alpaca' | 'mlx_jsonl';
+  trainCount: number;
+  evalCount: number;
+  rejectedCount: number;
+  estTokens: number;
+  sha256: string;
+  zeroCrossSplitOverlap: boolean;
+  createdAt?: Timestamp;
+}
+
+export interface MetricChunkDoc {
+  id: string;
+  ownerId: string;
+  runId: string;
+  chunkIndex: number;
+  steps: number[];
+  losses: number[];
+  peakVramGiB: number;
+  createdAt?: Timestamp;
 }
 
 export interface CheckpointDoc {
@@ -204,6 +233,34 @@ function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `id_${Date.now()}`;
 }
 
+export async function createDatasetManifestInDb(
+  input: Omit<DatasetManifestDoc, 'id' | 'ownerId' | 'createdAt'>
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Must be signed in to save dataset manifest.');
+  const manifestId = sanitizeId(`ds_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const path = `dataset_manifests/${manifestId}`;
+  try {
+    const cleanSha = (input.sha256 || '').replace(/[^a-fA-F0-9]/g, '').padEnd(64, '0').slice(0, 64);
+    await setDoc(doc(db, 'dataset_manifests', manifestId), {
+      ownerId: user.uid,
+      name: input.name.slice(0, 120),
+      domainsCsv: input.domainsCsv.slice(0, 240) || 'all',
+      outputFormat: input.outputFormat,
+      trainCount: Math.max(0, Math.round(input.trainCount)),
+      evalCount: Math.max(0, Math.round(input.evalCount)),
+      rejectedCount: Math.max(0, Math.round(input.rejectedCount)),
+      estTokens: Math.max(0, Math.round(input.estTokens)),
+      sha256: cleanSha,
+      zeroCrossSplitOverlap: Boolean(input.zeroCrossSplitOverlap),
+      createdAt: serverTimestamp(),
+    });
+    return manifestId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
 export async function createTrainingRunInDb(
   input: Omit<TrainingRunDoc, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
@@ -212,6 +269,8 @@ export async function createTrainingRunInDb(
   const runId = sanitizeId(`run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   const path = `training_runs/${runId}`;
   try {
+    const manifestId = sanitizeId(input.datasetManifestId || 'manual_workbench');
+    const sha256 = (input.datasetSha256 || '0'.repeat(64)).slice(0, 64);
     await setDoc(doc(db, 'training_runs', runId), {
       ownerId: user.uid,
       name: input.name.slice(0, 120),
@@ -227,10 +286,45 @@ export async function createTrainingRunInDb(
       githubRepo: input.githubRepo.slice(0, 200),
       cloudProvider: input.cloudProvider.slice(0, 80),
       encryptedAtRest: Boolean(input.encryptedAtRest),
+      datasetManifestId: manifestId,
+      datasetSha256: sha256,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     return runId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function appendMetricChunkInDb(
+  runId: string,
+  chunkIndex: number,
+  steps: number[],
+  losses: number[],
+  peakVramGiB: number
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Must be signed in to log telemetry chunks.');
+  const cleanRunId = sanitizeId(runId);
+  const chunkId = sanitizeId(`chunk_${chunkIndex}_${Date.now()}`);
+  const path = `training_runs/${cleanRunId}/metric_chunks/${chunkId}`;
+  const boundedSteps = steps.slice(0, 50).map((s) => Math.max(0, Number(s)));
+  const boundedLosses = losses.slice(0, boundedSteps.length).map((l) => Math.max(0, Number(l)));
+  if (boundedSteps.length === 0) {
+    throw new Error('Metric chunk must contain at least 1 step.');
+  }
+  try {
+    await setDoc(doc(db, 'training_runs', cleanRunId, 'metric_chunks', chunkId), {
+      ownerId: user.uid,
+      runId: cleanRunId,
+      chunkIndex: Math.max(0, Math.round(chunkIndex)),
+      steps: boundedSteps,
+      losses: boundedLosses,
+      peakVramGiB: Math.max(0, Number(peakVramGiB.toFixed(3))),
+      createdAt: serverTimestamp(),
+    });
+    return chunkId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -339,12 +433,18 @@ export function subscribeUserCollections(
     onCheckpoints: (ckpts: CheckpointDoc[]) => void;
     onAuditLogs: (logs: AuditLogDoc[]) => void;
     onKeepNotes: (notes: KeepNoteDoc[]) => void;
+    onManifests?: (manifests: DatasetManifestDoc[]) => void;
   }
 ): () => void {
-  const runsQ = query(collection(db, 'training_runs'), where('ownerId', '==', uid));
-  const ckptsQ = query(collection(db, 'checkpoints'), where('ownerId', '==', uid));
-  const logsQ = query(collection(db, 'audit_logs'), where('ownerId', '==', uid));
-  const notesQ = query(collection(db, 'keep_notes'), where('ownerId', '==', uid));
+  const runsQ = query(collection(db, 'training_runs'), where('ownerId', '==', uid), limit(50));
+  const ckptsQ = query(collection(db, 'checkpoints'), where('ownerId', '==', uid), limit(50));
+  const logsQ = query(collection(db, 'audit_logs'), where('ownerId', '==', uid), limit(50));
+  const notesQ = query(collection(db, 'keep_notes'), where('ownerId', '==', uid), limit(50));
+  const manifestsQ = query(
+    collection(db, 'dataset_manifests'),
+    where('ownerId', '==', uid),
+    limit(50)
+  );
 
   const unsub1 = onSnapshot(
     runsQ,
@@ -382,10 +482,25 @@ export function subscribeUserCollections(
     (err) => handleFirestoreError(err, OperationType.LIST, 'keep_notes')
   );
 
+  const unsub5 = callbacks.onManifests
+    ? onSnapshot(
+        manifestsQ,
+        (snap) => {
+          const items = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<DatasetManifestDoc, 'id'>),
+          }));
+          callbacks.onManifests?.(items);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'dataset_manifests')
+      )
+    : () => {};
+
   return () => {
     unsub1();
     unsub2();
     unsub3();
     unsub4();
+    unsub5();
   };
 }

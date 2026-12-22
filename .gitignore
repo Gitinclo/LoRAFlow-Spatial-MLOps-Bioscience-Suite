@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+.aistudio/
+outputs/
+renders/
+*.gguf
+*.safetensors
+public/assets/aistudio/
+docs/

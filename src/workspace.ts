@@ -49,6 +49,68 @@ export async function exportCheckpointToDrive(
   return await res.json();
 }
 
+// 1b. Google Drive Resumable Upload (256 KiB-aligned chunks for >5 MB ZIP/JSONL bundles)
+export async function exportBundleToDriveResumable(
+  filename: string,
+  blob: Blob,
+  onProgress?: (pct: number) => void
+): Promise<{ id: string; name: string; webViewLink?: string }> {
+  const token = requireToken();
+  const totalBytes = blob.size;
+  const mimeType = blob.type || 'application/zip';
+
+  const initRes = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,webViewLink',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': mimeType,
+        'X-Upload-Content-Length': String(totalBytes),
+      },
+      body: JSON.stringify({ name: filename, mimeType }),
+    }
+  );
+  if (!initRes.ok) {
+    throw new Error(`Drive resumable init failed (${initRes.status}): ${await initRes.text()}`);
+  }
+  const sessionUri = initRes.headers.get('Location');
+  if (!sessionUri) {
+    throw new Error('Drive resumable session URI missing in response headers.');
+  }
+
+  // Must be a multiple of 256 KiB (262,144 bytes) except final chunk
+  const CHUNK_SIZE = 1024 * 1024; // 1 MiB = 4 * 256 KiB
+  let offset = 0;
+
+  while (offset < totalBytes) {
+    const end = Math.min(totalBytes, offset + CHUNK_SIZE);
+    const chunk = blob.slice(offset, end);
+    const putRes = await fetch(sessionUri, {
+      method: 'PUT',
+      headers: {
+        'Content-Length': String(end - offset),
+        'Content-Range': `bytes ${offset}-${end - 1}/${totalBytes}`,
+      },
+      body: chunk,
+    });
+
+    if (putRes.status === 200 || putRes.status === 201) {
+      onProgress?.(100);
+      return await putRes.json();
+    }
+    if (putRes.status === 308) {
+      offset = end;
+      onProgress?.(Math.round((offset / totalBytes) * 100));
+      continue;
+    }
+    throw new Error(`Drive chunk upload failed (${putRes.status}): ${await putRes.text()}`);
+  }
+
+  throw new Error('Resumable upload completed loop without final Drive file response.');
+}
+
 // 2. Google Sheets: Export Loss Curve & Epoch Telemetry
 export async function exportLossCurveToSheets(
   runName: string,

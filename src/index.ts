@@ -15,7 +15,13 @@ import {
   CheckpointDoc,
   AuditLogDoc,
   KeepNoteDoc,
+  DatasetManifestDoc,
 } from './firebase';
+import {
+  renderLocalStudioTab,
+  bindLocalStudioEvents,
+  type StudioHostBridge,
+} from './localTrainingStudio';
 import {
   exportCheckpointToDrive,
   exportLossCurveToSheets,
@@ -54,8 +60,15 @@ let currentUserUid: string | null = null;
 let hasOAuthToken = false;
 let unsubFirestore: (() => void) | null = null;
 
-let activeTab: 'telemetry' | 'samples' | 'bioscience' | 'workspace' | 'copilot' | 'security' | 'game' =
-  'telemetry';
+let activeTab:
+  | 'local-studio'
+  | 'telemetry'
+  | 'samples'
+  | 'bioscience'
+  | 'workspace'
+  | 'copilot'
+  | 'security'
+  | 'game' = 'local-studio';
 let dockCollapsed = false;
 let darkMode = true;
 let mfaVerified = true;
@@ -64,10 +77,51 @@ let currentRole: 'Principal ML Architect (Admin)' | 'Model Trainer' | 'Complianc
 
 let lossHistory: LossPoint[] = [...DEFAULT_LOSS_HISTORY];
 let trainingRuns: TrainingRunDoc[] = [];
+let datasetManifests: DatasetManifestDoc[] = [];
 let checkpoints: CheckpointDoc[] = [];
 let auditLogs: AuditLogDoc[] = [];
 let keepNotes: KeepNoteDoc[] = [];
 let teamContacts: CollaboratorContact[] = [];
+
+const studioBridge: StudioHostBridge = {
+  getSpatialRank: () => spatialScript?.state.rank ?? 16,
+  getSpatialAlpha: () => spatialScript?.state.alpha ?? 32,
+  setSpatialParams: (opts) => {
+    if (!spatialScript) return;
+    if (opts.rank !== undefined) spatialScript.state.rank = opts.rank;
+    if (opts.alpha !== undefined) spatialScript.state.alpha = opts.alpha;
+    if (opts.runName !== undefined) spatialScript.state.runName = opts.runName;
+    if (opts.lr !== undefined) spatialScript.state.learningRate = opts.lr;
+    spatialScript.refreshSpatialText();
+  },
+  pushTrainingTelemetry: (pt) => {
+    if (spatialScript) {
+      spatialScript.state.epoch = pt.epoch;
+      spatialScript.state.loss = pt.trainLoss;
+      spatialScript.state.valLoss = pt.valLoss;
+      spatialScript.state.learningRate = pt.lr;
+      spatialScript.refreshSpatialText();
+    }
+    lossHistory.push({
+      step: pt.step,
+      trainLoss: pt.trainLoss,
+      valLoss: pt.valLoss,
+      lr: pt.lr,
+    });
+    if (lossHistory.length > 48) lossHistory.shift();
+    const epEl = document.getElementById('hud-epoch');
+    const lossEl = document.getElementById('hud-loss');
+    const valEl = document.getElementById('hud-val');
+    if (epEl) epEl.textContent = String(pt.epoch);
+    if (lossEl) lossEl.textContent = pt.trainLoss.toFixed(4);
+    if (valEl) valEl.textContent = pt.valLoss.toFixed(4);
+  },
+  isSignedIn: () => Boolean(currentUserUid),
+  hasOAuth: () => hasOAuthToken,
+  setBanner: (msg) => setBanner(msg),
+  rerender: () => renderAppShell(),
+  getManifests: () => datasetManifests,
+};
 
 let currentBioReport: BioTargetReport | null = null;
 let statusBannerText = 'System Ready · AES-256 Encrypted At-Rest & In-Transit · RBAC Enforced';
@@ -247,9 +301,10 @@ function renderAppShell() {
     <!-- Collapsible Unified Bottom Control Dock (Zero Central Viewport Occlusion) -->
     <div class="fixed bottom-3 left-1/2 z-30 w-[95vw] max-w-[1060px] -translate-x-1/2 pointer-events-auto">
       <!-- Collapse / Expand Handle Bar -->
-      <div class="flex items-center justify-between rounded-t-xl border border-b-0 ${surfaceBg} px-4 py-1.5">
+      <div class="flex items-center justify-between gap-2 rounded-t-xl border border-b-0 ${surfaceBg} px-4 py-1.5">
         <div class="flex flex-wrap items-center gap-1">
           ${[
+            ['local-studio', '0 · Local Training Studio'],
             ['telemetry', '1 · Loss & Runs'],
             ['samples', '2 · Real-Time Samples & Video'],
             ['bioscience', '3 · Bioscience Targets'],
@@ -260,7 +315,7 @@ function renderAppShell() {
           ]
             .map(
               ([id, label]) => `
-            <button data-tab="${id}" class="tab-switch-btn rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+            <button data-tab="${id}" class="tab-switch-btn whitespace-nowrap shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
                 activeTab === id
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
@@ -269,13 +324,13 @@ function renderAppShell() {
             )
             .join('')}
         </div>
-        <button id="toggle-dock-btn" class="rounded-lg border border-slate-700 px-2.5 py-0.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800">
+        <button id="toggle-dock-btn" class="whitespace-nowrap shrink-0 rounded-lg border border-slate-700 px-2.5 py-0.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800">
           ${dockCollapsed ? '▴ Expand Dock (3D Full View)' : '▾ Collapse Dock (Inspect 3D)'}
         </button>
       </div>
 
       <!-- Dock Body -->
-      <div class="${dockCollapsed ? 'hidden' : 'block'} rounded-b-xl border ${surfaceBg} p-3.5 shadow-2xl max-h-[38vh] overflow-y-auto">
+      <div class="${dockCollapsed ? 'hidden' : 'block'} rounded-b-xl border ${surfaceBg} p-3.5 shadow-2xl max-h-[42vh] overflow-y-auto">
         ${renderActiveTabContent(subCardBg)}
       </div>
     </div>
@@ -288,6 +343,9 @@ function renderAppShell() {
 }
 
 function renderActiveTabContent(subCardBg: string): string {
+  if (activeTab === 'local-studio') {
+    return renderLocalStudioTab(subCardBg, studioBridge);
+  }
   if (activeTab === 'telemetry') {
     return `
       <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
@@ -729,6 +787,9 @@ function renderActiveTabContent(subCardBg: string): string {
 }
 
 function bindDOMEvents() {
+  if (activeTab === 'local-studio') {
+    bindLocalStudioEvents(studioBridge);
+  }
   // Tab switches
   document.querySelectorAll('.tab-switch-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1569,9 +1630,14 @@ document.addEventListener('DOMContentLoaded', async () => {
           keepNotes = notes;
           renderAppShell();
         },
+        onManifests: (manifests) => {
+          datasetManifests = manifests;
+          renderAppShell();
+        },
       });
     } else {
       trainingRuns = [];
+      datasetManifests = [];
       checkpoints = [];
       auditLogs = [];
       keepNotes = [];

@@ -57,6 +57,16 @@
         "encryptedAtRest": {
           "type": "boolean"
         },
+        "datasetManifestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "datasetSha256": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -81,9 +91,108 @@
         "githubRepo",
         "cloudProvider",
         "encryptedAtRest",
+        "datasetManifestId",
+        "datasetSha256",
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DatasetManifest": {
+      "title": "DatasetManifest",
+      "description": "Immutable curated dataset manifest with SHA-256 lineage and split counts.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "domainsCsv": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "outputFormat": {
+          "type": "string",
+          "enum": ["prompt_completion", "messages_chatml", "sharegpt", "alpaca", "mlx_jsonl"]
+        },
+        "trainCount": {
+          "type": "number"
+        },
+        "evalCount": {
+          "type": "number"
+        },
+        "rejectedCount": {
+          "type": "number"
+        },
+        "estTokens": {
+          "type": "number"
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "zeroCrossSplitOverlap": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "domainsCsv",
+        "outputFormat",
+        "trainCount",
+        "evalCount",
+        "rejectedCount",
+        "estTokens",
+        "sha256",
+        "zeroCrossSplitOverlap",
+        "createdAt"
+      ]
+    },
+    "MetricChunk": {
+      "title": "MetricChunk",
+      "description": "Quota-safe 50-step telemetry chunk attached to a parent TrainingRun.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "runId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number"
+        },
+        "steps": {
+          "type": "array"
+        },
+        "losses": {
+          "type": "array"
+        },
+        "peakVramGiB": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "runId", "chunkIndex", "steps", "losses", "peakVramGiB", "createdAt"]
     },
     "Checkpoint": {
       "title": "Checkpoint",
@@ -179,6 +288,14 @@
     "/training_runs/{runId}": {
       "schema": "TrainingRun",
       "description": "Stores LoRA training runs owned by authenticated users."
+    },
+    "/training_runs/{runId}/metric_chunks/{chunkId}": {
+      "schema": "MetricChunk",
+      "description": "Stores 50-step telemetry batches owned by parent TrainingRun owner."
+    },
+    "/dataset_manifests/{manifestId}": {
+      "schema": "DatasetManifest",
+      "description": "Immutable curated dataset provenance manifests owned by authenticated users."
     },
     "/checkpoints/{checkpointId}": {
       "schema": "Checkpoint",
